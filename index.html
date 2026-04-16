@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bristol Tech Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/* ── Reset & base ─────────────────────────────────────────────────────────── */
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden;
+  font-family: Inter, system-ui, -apple-system, sans-serif; }
+
+/* ── Map ──────────────────────────────────────────────────────────────────── */
+#map { width: 100vw; height: 100vh; }
+/* CARTO Positron tiles are already clean — only a hairline contrast nudge */
+.leaflet-tile-pane { filter: brightness(100%) contrast(97%); }
+
+/* ── Custom markers ───────────────────────────────────────────────────────── */
+.cm { background: none !important; border: none !important; }
+.cm-wrap { position: relative; width: 20px; height: 20px;
+  display: flex; align-items: center; justify-content: center; }
+.cm-dot  { width: 10px; height: 10px; border-radius: 50%; position: relative; z-index: 2; }
+.cm-ring { position: absolute; width: 10px; height: 10px; border-radius: 50%;
+  z-index: 1; animation: pulse 2s ease-out infinite; }
+.cm-label {
+  position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+  white-space: nowrap; font-size: 10px; font-weight: 500; color: #444;
+  background: rgba(255,255,255,0.88); padding: 1px 4px; border-radius: 3px;
+  pointer-events: none; line-height: 1.4;
+}
+
+/* ── Cluster badge ────────────────────────────────────────────────────────── */
+@keyframes pulse {
+  0%   { transform: scale(1);   opacity: 0.8; }
+  100% { transform: scale(2.8); opacity: 0;   }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-ring, .pulsedemo::after { animation: none !important; }
+}
+
+/* ── Overlay panel ────────────────────────────────────────────────────────── */
+#overlay {
+  position: absolute; top: 20px; left: 20px; z-index: 1000;
+  background: rgba(255,255,255,0.95);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+  padding: 14px 14px; width: 210px;
+  font-size: 13px; color: #333;
+}
+
+/* Search input */
+#search-wrap { margin-bottom: 10px; position: relative; }
+#search {
+  width: 100%; padding: 6px 10px 6px 28px;
+  border: 1px solid #e0e0e0; border-radius: 8px;
+  font-size: 12px; font-family: inherit; color: #333;
+  background: #fafafa; outline: none; transition: border-color 0.15s, background 0.15s;
+}
+#search:focus { border-color: #4F6EF7; background: #fff; }
+#search::placeholder { color: #bbb; }
+#search-icon {
+  position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+  font-size: 12px; color: #bbb; pointer-events: none;
+}
+
+/* Filter pills */
+#filter-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.fpill {
+  display: flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 99px; font-size: 11px; font-weight: 500;
+  cursor: pointer; user-select: none; border: 1.5px solid #e0e0e0;
+  background: #f5f5f5; color: #999; transition: all 0.15s;
+}
+.fpill:hover { background: #efefef; }
+.fpill.active[data-filter="tech"]     { background: #eef0fe; border-color: #4F6EF7; color: #4F6EF7; }
+.fpill.active[data-filter="eng"]      { background: #fef0ee; border-color: #F76B4F; color: #F76B4F; }
+.fpill.active[data-filter="fintech"]  { background: #ecfdf5; border-color: #10B981; color: #10B981; }
+.fpill.active[data-filter="openOnly"] { background: #eef0fe; border-color: #4F6EF7; color: #4F6EF7; }
+.fpill.active[data-filter="adzuna"]   { background: #edfaf4; border-color: #10b981; color: #10b981; }
+.pill-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.pill-dot.tech { background: currentColor; }
+.pill-dot.eng  { background: currentColor; }
+.pulsedemo { background: currentColor; position: relative; }
+.pulsedemo::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background: currentColor; animation: pulse 2s ease-out infinite;
+}
+
+.divider  { height: 1px; background: #eee; margin: 8px 0; }
+#stat     { font-size: 12px; color: #666; line-height: 1.5; }
+.ov-foot  { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+#ts       { font-size: 11px; color: #aaa; }
+#refresh  {
+  background: none; border: 1px solid #e0e0e0; border-radius: 50%;
+  width: 26px; height: 26px; cursor: pointer; font-size: 16px;
+  display: flex; align-items: center; justify-content: center; color: #666;
+  transition: background 0.15s; flex-shrink: 0;
+}
+#refresh:hover   { background: #f5f5f5; }
+#refresh.spinning { animation: spin 0.8s linear infinite; }
+
+
+/* ── Popup overrides ──────────────────────────────────────────────────────── */
+.cpop .leaflet-popup-content-wrapper {
+  border-radius: 8px !important; padding: 0 !important;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.1) !important;
+  border: 1px solid #eee !important;
+}
+.cpop .leaflet-popup-content { margin: 0 !important;
+  font-family: Inter, system-ui, -apple-system, sans-serif; }
+.cpop .leaflet-popup-tip-container { display: none; }
+.cpop .leaflet-popup-close-button  { color: #aaa !important; }
+.pop       { padding: 14px 16px; }
+.pop-name  { font-size: 15px; font-weight: 500; color: #1a1a1a; margin-bottom: 6px; }
+.pop-badge { display: inline-block; padding: 2px 8px; border-radius: 99px;
+  font-size: 11px; font-weight: 500; margin-bottom: 10px; }
+.pop-addr  { font-size: 11px; color: #999; margin-bottom: 8px; line-height: 1.4; }
+.pop-links { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.pop-links a      { color: #777; text-decoration: none; }
+.pop-links a:hover { color: #333; }
+.pop-jobs  { color: #4F6EF7 !important; font-weight: 500; }
+.pop-roles { margin-top: 8px; font-size: 11px; color: #999; list-style: none; }
+.pop-roles li::before { content: '· '; }
+.pop-roles li { margin-bottom: 2px; }
+
+/* ── Multi-item location popup ────────────────────────────────────────────── */
+.lp            { padding: 12px 14px; }
+.lp-header     { font-size: 12px; font-weight: 600; color: #888; margin-bottom: 8px; }
+.lp-body       { display: flex; flex-direction: column; gap: 7px; max-height: 280px; overflow-y: auto; }
+.lp-card       { border: 1px solid #eee; border-radius: 7px; padding: 8px 10px; }
+.lp-card-name  { font-size: 13px; font-weight: 500; color: #1a1a1a; margin-bottom: 3px; }
+.lp-card-sub   { font-size: 11px; color: #777; margin-bottom: 4px; }
+.lp-card-badge { display: inline-block; padding: 1px 7px; border-radius: 99px;
+  font-size: 10px; font-weight: 500; margin-bottom: 5px; }
+.lp-card-salary { font-size: 11px; color: #2d8a4e; font-weight: 500; margin-bottom: 3px; }
+.lp-card-link  { display: inline-block; font-size: 12px; color: #4F6EF7;
+  text-decoration: none; font-weight: 500; }
+.lp-card-link:hover { color: #3d5ce0; }
+
+/* ── Live jobs button ─────────────────────────────────────────────────────── */
+#jobs-btn {
+  width: 100%; margin-top: 10px; padding: 7px 0;
+  background: #4F6EF7; color: #fff; border: none; border-radius: 8px;
+  font-size: 12px; font-weight: 500; font-family: inherit;
+  cursor: pointer; transition: background 0.15s;
+}
+#jobs-btn:hover { background: #3d5ce0; }
+
+/* ── Jobs drawer ──────────────────────────────────────────────────────────── */
+#jobs-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 1000;
+  width: 340px; background: #fff;
+  box-shadow: -4px 0 20px rgba(0,0,0,0.1);
+  display: flex; flex-direction: column;
+  transform: translateX(100%); transition: transform 0.25s ease;
+}
+#jobs-panel.open { transform: translateX(0); }
+
+#jobs-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 16px 0; flex-shrink: 0;
+}
+#jobs-head h2 { font-size: 14px; font-weight: 600; color: #1a1a1a; }
+#jobs-close {
+  background: none; border: none; font-size: 20px; color: #aaa;
+  cursor: pointer; line-height: 1; padding: 0 2px;
+}
+#jobs-close:hover { color: #333; }
+
+#jobs-tabs {
+  display: flex; gap: 6px; padding: 12px 16px 0; flex-shrink: 0;
+}
+.jtab {
+  flex: 1; padding: 5px 0; border-radius: 8px; font-size: 12px; font-weight: 500;
+  font-family: inherit; cursor: pointer; border: 1.5px solid #e0e0e0;
+  background: #f5f5f5; color: #999; transition: all 0.15s;
+}
+.jtab.active { background: #eef0fe; border-color: #4F6EF7; color: #4F6EF7; }
+
+#jobs-meta { padding: 8px 16px 0; font-size: 11px; color: #aaa; flex-shrink: 0; }
+
+#jobs-list {
+  flex: 1; overflow-y: auto; padding: 10px 12px 16px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.jcard {
+  border: 1px solid #eee; border-radius: 8px; padding: 10px 12px;
+  text-decoration: none; color: inherit; display: block;
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.jcard:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); border-color: #d0d0d0; }
+.jcard-title { font-size: 13px; font-weight: 500; color: #1a1a1a; margin-bottom: 3px; }
+.jcard-company { font-size: 11px; color: #555; margin-bottom: 4px; }
+.jcard-meta { display: flex; gap: 8px; font-size: 11px; color: #999; flex-wrap: wrap; }
+.jcard-salary { color: #2d8a4e; font-weight: 500; }
+#jobs-empty { font-size: 13px; color: #aaa; text-align: center; padding: 32px 0; }
+
+/* ── Mobile ───────────────────────────────────────────────────────────────── */
+@media (max-width: 500px) {
+  #overlay { width: calc(100vw - 40px); }
+  #jobs-panel { width: 100%; }
+}
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+
+<div id="overlay">
+  <div id="search-wrap">
+    <span id="search-icon">⌕</span>
+    <input id="search" type="text" placeholder="Search companies…" autocomplete="off">
+  </div>
+  <div id="filter-pills">
+    <button class="fpill active" data-filter="tech">
+      <span class="pill-dot tech"></span>Tech
+    </button>
+    <button class="fpill active" data-filter="eng">
+      <span class="pill-dot eng"></span>Engineering
+    </button>
+    <button class="fpill active" data-filter="fintech">
+      <span class="pill-dot" style="background:#10B981"></span>FinTech
+    </button>
+    <button class="fpill" data-filter="openOnly">
+      <span class="pill-dot pulsedemo"></span>Hiring only
+    </button>
+  </div>
+  <div class="divider"></div>
+  <div id="stat">Loading…</div>
+  <div class="ov-foot">
+    <span id="ts"></span>
+    <button id="refresh" title="Refresh job data">⟳</button>
+  </div>
+  <button id="jobs-btn">Browse live jobs →</button>
+</div>
+
+<div id="jobs-panel">
+  <div id="jobs-head">
+    <h2>Live Jobs in Bristol</h2>
+    <button id="jobs-close">×</button>
+  </div>
+  <div id="jobs-tabs">
+    <button class="jtab active" data-cat="it-jobs">Tech</button>
+    <button class="jtab" data-cat="engineering-jobs">Engineering</button>
+    <button class="jtab" data-cat="accounting-finance-jobs">FinTech</button>
+    <button class="jtab" data-cat="all">All</button>
+  </div>
+  <div id="jobs-meta"></div>
+  <div id="jobs-list"><div id="jobs-empty">Loading…</div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ── Map initialisation ───────────────────────────────────────────────────────
+const map = L.map('map', { zoomControl: false })
+  .setView([51.4545, -2.5879], 13);
+
+L.control.zoom({ position: 'topright' }).addTo(map);
+
+// CARTO Positron — OSM data, no POI icons, clean streets + major place labels
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+  attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · © <a href="https://carto.com/attributions">CARTO</a>',
+  subdomains: 'abcd',
+  maxZoom: 19,
+  detectRetina: true,
+}).addTo(map);
+
+// ── Smart click: single popup or location list ────────────────────────────────
+const OVERLAP_PX = 18; // pixels within which markers count as "same location"
+
+function getNearbyItems(clickedMarker) {
+  const cp = map.latLngToLayerPoint(clickedMarker.getLatLng());
+  const items = [];
+
+  markers.forEach(entry => {
+    if (!map.hasLayer(entry.marker)) return;
+    if (map.latLngToLayerPoint(entry.marker.getLatLng()).distanceTo(cp) < OVERLAP_PX)
+      items.push({ kind: 'company', entry });
+  });
+
+  if (adzunaLayer) {
+    adzunaLayer.forEach(entry => {
+      if (!map.hasLayer(entry.marker)) return;
+      if (map.latLngToLayerPoint(entry.marker.getLatLng()).distanceTo(cp) < OVERLAP_PX)
+        items.push({ kind: 'adzuna', entry });
+    });
+  }
+
+  return items;
+}
+
+function makeListPopup(items, latlng) {
+  const cards = items.map(({ kind, entry }) => {
+    if (kind === 'company') {
+      const co    = entry.data;
+      const color = typeColor(co.type);
+      const label = co.type === 'tech' ? 'Tech' : co.type === 'fintech' ? 'FinTech' : 'Engineering';
+      const link  = co.hasOpenRoles
+        ? `<a href="${esc(co.jobsUrl)}" target="_blank" rel="noopener noreferrer" class="lp-card-link">View open roles →</a>`
+        : `<a href="${esc(co.website)}" target="_blank" rel="noopener noreferrer" class="lp-card-link">Visit website ↗</a>`;
+      return `<div class="lp-card">
+        <div class="lp-card-name">${esc(co.name)}</div>
+        <span class="lp-card-badge" style="background:${color}1a;color:${color}">${label}</span>
+        ${link}
+      </div>`;
+    } else {
+      const j     = entry.job;
+      const color = typeColor(adzunaType(j));
+      const aType = adzunaType(j);
+      const label = aType === 'tech' ? 'Tech' : aType === 'fintech' ? 'FinTech' : 'Engineering';
+      const sal   = salaryStr(j.salaryMin, j.salaryMax);
+      return `<div class="lp-card">
+        <div class="lp-card-name">${esc(j.title)}</div>
+        <div class="lp-card-sub">${esc(j.company)}</div>
+        <span class="lp-card-badge" style="background:${color}1a;color:${color}">${label}</span>
+        ${sal ? `<div class="lp-card-salary">${esc(sal)}</div>` : ''}
+        <a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" class="lp-card-link">Apply →</a>
+      </div>`;
+    }
+  }).join('');
+
+  return `<div class="lp">
+    <div class="lp-header">${items.length} at this location</div>
+    <div class="lp-body">${cards}</div>
+  </div>`;
+}
+
+function smartClick(clickedMarker) {
+  const items = getNearbyItems(clickedMarker);
+  const latlng = clickedMarker.getLatLng();
+
+  if (items.length <= 1) {
+    // Single item — build the appropriate full popup
+    const item = items[0];
+    const html = item.kind === 'company'
+      ? makePopup(item.entry.data)
+      : makeAdzunaPopup(item.entry.job);
+    L.popup({ className: 'cpop', maxWidth: 260 })
+      .setLatLng(latlng).setContent(html).openOn(map);
+    return;
+  }
+
+  L.popup({ className: 'cpop', maxWidth: 290 })
+    .setLatLng(latlng)
+    .setContent(makeListPopup(items))
+    .openOn(map);
+}
+
+// ── State ────────────────────────────────────────────────────────────────────
+let companies    = [];
+const markers    = new Map(); // name → { marker, data }
+let lastUpdated  = null;
+const filters    = { tech: true, eng: true, fintech: true, openOnly: false };
+let searchText   = '';
+
+// ── Marker icon factory ──────────────────────────────────────────────────────
+function typeColor(type) {
+  if (type === 'tech')        return '#4F6EF7';
+  if (type === 'fintech')     return '#10B981';
+  return '#F76B4F'; // engineering
+}
+
+function makeIcon(type, hasOpenRoles, name) {
+  const color = typeColor(type);
+  const ring  = hasOpenRoles
+    ? `<div class="cm-ring" style="background:${color}"></div>`
+    : '';
+  const label = name ? `<span class="cm-label">${esc(name)}</span>` : '';
+  return L.divIcon({
+    className: 'cm',
+    html: `<div class="cm-wrap">${ring}<div class="cm-dot" style="background:${color}"></div>${label}</div>`,
+    iconSize:    [20, 20],
+    iconAnchor:  [10, 10],
+    popupAnchor: [0, -14],
+  });
+}
+
+// ── Popup HTML factory ───────────────────────────────────────────────────────
+function esc(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function makePopup(co) {
+  const color = typeColor(co.type);
+  const label = co.type === 'tech' ? 'Tech' : co.type === 'fintech' ? 'FinTech' : 'Engineering';
+  const jobLink = co.hasOpenRoles
+    ? `<a href="${esc(co.jobsUrl)}" target="_blank" rel="noopener noreferrer" class="pop-jobs">View open roles →</a>`
+    : '';
+  const roleItems = (co.roles && co.roles.length > 0)
+    ? `<ul class="pop-roles">${co.roles.map(r => `<li>${esc(r)}</li>`).join('')}</ul>`
+    : '';
+  const addrLine = co.address
+    ? `<div class="pop-addr">${esc(co.address)}</div>`
+    : '';
+  return `
+    <div class="pop">
+      <div class="pop-name">${esc(co.name)}</div>
+      <span class="pop-badge" style="background:${color}1a;color:${color}">${label}</span>
+      ${addrLine}
+      <div class="pop-links">
+        <a href="${esc(co.website)}" target="_blank" rel="noopener noreferrer">Visit website ↗</a>
+        ${jobLink}
+      </div>
+      ${roleItems}
+    </div>`;
+}
+
+// ── Render initial markers ───────────────────────────────────────────────────
+function renderMarkers() {
+  companies.forEach(co => {
+    const marker = L.marker([co.lat, co.lng], { icon: makeIcon(co.type, false, co.name) });
+    marker.on('click', () => smartClick(marker));
+    markers.set(co.name, { marker, data: { ...co } });
+  });
+  applyFilters();
+}
+
+// ── Apply job data to existing markers ───────────────────────────────────────
+function applyJobs(jobList) {
+  jobList.forEach(jd => {
+    const entry = markers.get(jd.name);
+    if (!entry) return;
+    Object.assign(entry.data, { hasOpenRoles: jd.hasOpenRoles, count: jd.count, roles: jd.roles });
+    const co = companies.find(c => c.name === jd.name);
+    if (co) Object.assign(co, { hasOpenRoles: jd.hasOpenRoles, roles: jd.roles });
+    entry.marker.setIcon(makeIcon(entry.data.type, jd.hasOpenRoles, entry.data.name));
+  });
+  applyFilters();
+}
+
+// ── Filter logic ──────────────────────────────────────────────────────────────
+function applyFilters() {
+  const q = searchText.toLowerCase();
+  markers.forEach(({ marker, data }) => {
+    const typeOk   = (data.type === 'tech' && filters.tech) || (data.type === 'engineering' && filters.eng) || (data.type === 'fintech' && filters.fintech);
+    const roleOk   = !filters.openOnly || data.hasOpenRoles;
+    const searchOk = !q || data.name.toLowerCase().includes(q);
+    const visible  = typeOk && roleOk && searchOk;
+    if (visible && !map.hasLayer(marker)) marker.addTo(map);
+    else if (!visible && map.hasLayer(marker)) map.removeLayer(marker);
+  });
+  if (adzunaLayer) {
+    adzunaLayer.forEach(({ marker, type }) => {
+      const typeOk  = (type === 'tech' && filters.tech) || (type === 'engineering' && filters.eng) || (type === 'fintech' && filters.fintech);
+      const visible = showAdzuna && typeOk;
+      if (visible && !map.hasLayer(marker)) marker.addTo(map);
+      else if (!visible && map.hasLayer(marker)) map.removeLayer(marker);
+    });
+  }
+  updateStat();
+}
+
+// ── Overlay stat line ─────────────────────────────────────────────────────────
+function updateStat() {
+  const visible = [...markers.values()].filter(({ marker }) => map.hasLayer(marker));
+  const hiring  = visible.filter(({ data }) => data.hasOpenRoles).length;
+  document.getElementById('stat').textContent = `${visible.length} companies · ${hiring} hiring`;
+}
+
+function formatAge(ts) {
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1)  return 'just now';
+  if (m === 1) return '1 min ago';
+  if (m < 60)  return `${m} mins ago`;
+  return `${Math.round(m / 60)}h ago`;
+}
+
+// ── API helpers ───────────────────────────────────────────────────────────────
+async function loadCompanies() {
+  try {
+    const res = await fetch('/api/companies');
+    companies  = await res.json();
+    renderMarkers();
+  } catch (err) {
+    console.error('Failed to load companies:', err);
+  }
+}
+
+async function loadJobs(force = false) {
+  const btn = document.getElementById('refresh');
+  btn.classList.add('spinning');
+  document.getElementById('ts').textContent = '';
+
+  try {
+    const res  = await fetch(`/api/jobs${force ? '?force=true' : ''}`);
+    const body = await res.json();
+    lastUpdated = body.updatedAt;
+    applyJobs(body.companies);
+    document.getElementById('ts').textContent = `Updated ${formatAge(lastUpdated)}`;
+  } catch (err) {
+    console.error('Failed to load jobs:', err);
+    document.getElementById('ts').textContent = 'Failed to load';
+  } finally {
+    btn.classList.remove('spinning');
+  }
+}
+
+// ── Filter pills ──────────────────────────────────────────────────────────────
+document.querySelectorAll('.fpill[data-filter]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.filter;
+    filters[key] = !filters[key];
+    btn.classList.toggle('active', filters[key]);
+    applyFilters();
+  });
+});
+
+// ── Search ────────────────────────────────────────────────────────────────────
+document.getElementById('search').addEventListener('input', e => {
+  searchText = e.target.value.trim();
+  applyFilters();
+});
+
+// ── Refresh button ────────────────────────────────────────────────────────────
+document.getElementById('refresh').addEventListener('click', () => loadJobs(true));
+
+
+// ── Live jobs panel ───────────────────────────────────────────────────────────
+let adzunaJobs    = null;
+let activeJobsCat = 'it-jobs';
+let adzunaLayer   = null;
+const showAdzuna  = true;
+
+function makeAdzunaPopup(j) {
+  const aType    = adzunaType(j);
+  const color    = typeColor(aType);
+  const label    = aType === 'tech' ? 'Tech' : aType === 'fintech' ? 'FinTech' : 'Engineering';
+  const salary   = salaryStr(j.salaryMin, j.salaryMax);
+  return `<div class="pop">
+    <div class="pop-name">${esc(j.title)}</div>
+    <span class="pop-badge" style="background:${color}1a;color:${color}">${label} · Live listing</span>
+    <div class="pop-addr">${esc(j.company)} · ${esc(j.location)}</div>
+    <div class="pop-links">
+      ${salary ? `<span style="font-size:12px;color:#2d8a4e;font-weight:500">${esc(salary)}</span>` : ''}
+      <a href="${esc(j.url)}" target="_blank" rel="noopener noreferrer" class="pop-jobs">Apply →</a>
+    </div>
+  </div>`;
+}
+
+function adzunaType(j) {
+  if (j.category === 'accounting-finance-jobs') return 'fintech';
+  if (j.category === 'it-jobs') return 'tech';
+  // engineering-jobs: software roles → tech, everything else → engineering
+  const lo = j.title.toLowerCase();
+  if (lo.includes('software') || lo.includes('developer') || lo.includes('devops') ||
+      lo.includes('full stack') || lo.includes('fullstack') || lo.includes('frontend') ||
+      lo.includes('back end') || lo.includes('backend') || lo.includes('cloud engineer') ||
+      lo.includes('platform engineer') || lo.includes('site reliability') ||
+      lo.includes('data engineer') || lo.includes('machine learning') ||
+      lo.includes('web engineer') || lo.includes('firmware engineer'))
+    return 'tech';
+  return 'engineering';
+}
+
+function renderAdzunaMarkers() {
+  if (adzunaLayer) {
+    adzunaLayer.forEach(({ marker }) => map.removeLayer(marker));
+    adzunaLayer = null;
+  }
+  if (!adzunaJobs) return;
+
+  adzunaLayer = [];
+
+  adzunaJobs.forEach(j => {
+    if (!j.lat || !j.lng) return;
+    const type   = adzunaType(j);
+    const marker = L.marker([j.lat, j.lng], { icon: makeIcon(type, true, j.company) });
+    marker.on('click', () => smartClick(marker));
+    adzunaLayer.push({ marker, type, job: j });
+  });
+
+  applyFilters();
+}
+
+function salaryStr(min, max) {
+  if (!min && !max) return null;
+  const fmt = n => '£' + Math.round(n / 1000) + 'k';
+  if (min && max) return `${fmt(min)} – ${fmt(max)}`;
+  return min ? `from ${fmt(min)}` : `up to ${fmt(max)}`;
+}
+
+function renderJobsList() {
+  const list = document.getElementById('jobs-list');
+  const jobs = adzunaJobs
+    ? adzunaJobs.filter(j => activeJobsCat === 'all' || j.category === activeJobsCat)
+    : [];
+
+  if (!adzunaJobs) {
+    list.innerHTML = '<div id="jobs-empty">Loading…</div>';
+    return;
+  }
+  if (!jobs.length) {
+    list.innerHTML = '<div id="jobs-empty">No jobs found.</div>';
+    return;
+  }
+
+  document.getElementById('jobs-meta').textContent = `${jobs.length} listings via Adzuna`;
+
+  list.innerHTML = jobs.map(j => {
+    const salary = salaryStr(j.salaryMin, j.salaryMax);
+    return `
+      <a class="jcard" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">
+        <div class="jcard-title">${esc(j.title)}</div>
+        <div class="jcard-company">${esc(j.company)}</div>
+        <div class="jcard-meta">
+          <span>${esc(j.location)}</span>
+          ${salary ? `<span class="jcard-salary">${esc(salary)}</span>` : ''}
+        </div>
+      </a>`;
+  }).join('');
+}
+
+async function loadAdzunaJobs() {
+  if (adzunaJobs) { renderAdzunaMarkers(); return; }
+  try {
+    const res  = await fetch('/api/adzuna');
+    const body = await res.json();
+    adzunaJobs = body.jobs || [];
+    renderAdzunaMarkers();
+    renderJobsList();
+  } catch (err) {
+    console.error('Failed to load Adzuna jobs:', err);
+  }
+}
+
+async function openJobsPanel() {
+  document.getElementById('jobs-panel').classList.add('open');
+  await loadAdzunaJobs();
+  renderJobsList();
+}
+
+document.getElementById('jobs-btn').addEventListener('click', openJobsPanel);
+document.getElementById('jobs-close').addEventListener('click', () => {
+  document.getElementById('jobs-panel').classList.remove('open');
+});
+
+document.querySelectorAll('.jtab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.jtab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    activeJobsCat = tab.dataset.cat;
+    renderJobsList();
+  });
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+(async () => {
+  await loadCompanies();
+  loadJobs();        // fire-and-forget — map is already usable
+  loadAdzunaJobs();  // fire-and-forget — live job markers
+})();
+</script>
+</body>
+</html>

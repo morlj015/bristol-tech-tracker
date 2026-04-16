@@ -1,0 +1,4 @@
+node_modules/
+jobs-cache.json
+adzuna-cache.json
+.env
